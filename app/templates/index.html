@@ -73,7 +73,7 @@
           <div id="codec-option">
             <label for="video-codec">Códec de vídeo</label>
             <select id="video-codec">
-              <option value="original">Original (sin recodificar)</option>
+              <option value="original">Original (sin recodificar salvo recorte)</option>
               <option value="h264">H.264</option>
               <option value="h265">H.265 / HEVC</option>
             </select>
@@ -99,6 +99,21 @@
             </select>
           </div>
         </div>
+
+        <fieldset id="clip-options" class="clip-options">
+          <legend>Recortar (opcional)</legend>
+          <p id="clip-help">Indica inicio y final en segundos, mm:ss o hh:mm:ss. Para recortar vídeo, selecciona «Sin subtítulos».</p>
+          <div class="option-grid">
+            <div>
+              <label for="clip-start">Inicio</label>
+              <input id="clip-start" type="text" placeholder="00:10" aria-describedby="clip-help">
+            </div>
+            <div>
+              <label for="clip-end">Final</label>
+              <input id="clip-end" type="text" placeholder="00:30" aria-describedby="clip-help">
+            </div>
+          </div>
+        </fieldset>
 
         <div class="actions">
           <button id="download" type="button">Descargar vídeo</button>

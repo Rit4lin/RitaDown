@@ -16,7 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from starlette.background import BackgroundTask
 
 from app.cleanup import periodic_cleanup, remove_job_directory
@@ -49,6 +49,18 @@ class DownloadRequest(URLRequest):
     video_codec: Literal["original", "h264", "h265"] = "original"
     audio_quality: Literal["320", "256", "192", "128"] = "192"
     subtitle_mode: Literal["none", "es", "original", "auto"] = "none"
+    start_seconds: int | None = Field(default=None, ge=0)
+    end_seconds: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_clip(self) -> DownloadRequest:
+        if self.start_seconds is None and self.end_seconds is None:
+            return self
+        if self.start_seconds is None or self.end_seconds is None or self.end_seconds <= self.start_seconds:
+            raise ValueError("Indica un inicio y un final válidos.")
+        if self.output_format == "srt" or (self.output_format == "mp4" and self.subtitle_mode != "none"):
+            raise ValueError("El recorte no admite subtítulos.")
+        return self
 
 
 class RateLimiter:
@@ -75,6 +87,7 @@ class DownloadJob:
     job_id: str
     request: DownloadRequest
     created_at: float
+    completed_at: float | None = None
     status: Literal["queued", "working", "ready", "error"] = "queued"
     progress: float = 0.0
     stage: str = "En cola"
@@ -194,6 +207,9 @@ async def _download_worker() -> None:
                 payload.audio_quality,
                 payload.subtitle_mode,
                 DOWNLOAD_ROOT,
+                job_id=job.job_id,
+                start_seconds=payload.start_seconds,
+                end_seconds=payload.end_seconds,
                 extract_timeout_seconds=EXTRACT_TIMEOUT,
                 download_timeout_seconds=DOWNLOAD_TIMEOUT,
                 progress_callback=lambda progress: _apply_progress(job, progress),
@@ -228,22 +244,28 @@ async def _download_worker() -> None:
             job.speed = None
             job.eta = None
         finally:
+            if job.status in {"ready", "error"}:
+                job.completed_at = time.time()
             job_queue.task_done()
+
+
+async def _prune_jobs_once() -> None:
+    cutoff = time.time() - JOB_MAX_AGE_SECONDS
+    stale = [
+        job_id for job_id, job in jobs.items()
+        if job.status in {"ready", "error"}
+        and job.completed_at is not None and job.completed_at < cutoff
+    ]
+    for job_id in stale:
+        job = jobs.pop(job_id, None)
+        if job and job.downloaded:
+            await asyncio.to_thread(remove_job_directory, job.downloaded.job_directory)
 
 
 async def _prune_job_records() -> None:
     while True:
         await asyncio.sleep(300)
-        cutoff = time.time() - JOB_MAX_AGE_SECONDS
-        stale = [
-            job_id
-            for job_id, job in jobs.items()
-            if job.created_at < cutoff and job.status in {"ready", "error"}
-        ]
-        for job_id in stale:
-            job = jobs.pop(job_id, None)
-            if job and job.downloaded:
-                await asyncio.to_thread(remove_job_directory, job.downloaded.job_directory)
+        await _prune_jobs_once()
 
 
 async def _finish_file_delivery(job_id: str, job_directory: Path) -> None:
@@ -254,7 +276,11 @@ async def _finish_file_delivery(job_id: str, job_directory: Path) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     DOWNLOAD_ROOT.mkdir(parents=True, exist_ok=True)
-    cleanup_task = asyncio.create_task(periodic_cleanup(DOWNLOAD_ROOT))
+    cleanup_task = asyncio.create_task(periodic_cleanup(
+        DOWNLOAD_ROOT,
+        max_age_seconds=JOB_MAX_AGE_SECONDS,
+        protected_directories=lambda: {DOWNLOAD_ROOT / job_id for job_id in jobs},
+    ))
     worker_task = asyncio.create_task(_download_worker())
     prune_task = asyncio.create_task(_prune_job_records())
     yield

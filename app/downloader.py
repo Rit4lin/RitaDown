@@ -6,7 +6,9 @@ import logging
 import mimetypes
 import os
 import re
+import signal
 import sys
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -29,6 +31,10 @@ ProgressCallback = Callable[["DownloadProgress"], None]
 
 class DownloaderError(RuntimeError):
     """Fallo controlado que no expone detalles internos."""
+
+
+class FileTooLargeError(DownloaderError):
+    """El archivo excede el límite de tamaño."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,12 +111,49 @@ def _progress_arguments() -> list[str]:
 
 
 async def _terminate_process(process: asyncio.subprocess.Process) -> None:
-    process.terminate()
+    if process.returncode is not None and os.name != "posix":
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(process.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+            if process.returncode is None:
+                process.terminate()
+    except ProcessLookupError:
+        return
+    if process.returncode is not None:
+        return
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
     except TimeoutError:
-        process.kill()
+        if os.name == "posix":
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
         await process.wait()
+
+
+def _output_exceeds_limit(directory: Path) -> bool:
+    for path in directory.rglob("*"):
+        try:
+            if path.is_file() and path.stat().st_size > MAX_FILE_SIZE_BYTES:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+async def _watch_output_size(directory: Path) -> None:
+    while True:
+        if await asyncio.to_thread(_output_exceeds_limit, directory):
+            return
+        await asyncio.sleep(0.25)
 
 
 async def _read_stream(
@@ -136,6 +179,7 @@ async def _run_process(
     stage: str,
     failure_message: str,
     line_callback: LineCallback | None = None,
+    output_directory: Path | None = None,
 ) -> bytes:
     child_environment = os.environ.copy()
     child_environment["PYTHONUNBUFFERED"] = "1"
@@ -144,6 +188,7 @@ async def _run_process(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=child_environment,
+        start_new_session=(os.name == "posix"),
     )
     stdout_buffer = bytearray()
     stderr_buffer = bytearray()
@@ -153,14 +198,40 @@ async def _run_process(
     stderr_task = asyncio.create_task(
         _read_stream(process.stderr, stderr_buffer, line_callback)
     )
+    wait_task = asyncio.create_task(process.wait())
+    size_task = asyncio.create_task(_watch_output_size(output_directory)) if output_directory else None
+    deadline = time.monotonic() + timeout_seconds
     try:
-        await asyncio.wait_for(process.wait(), timeout=timeout_seconds)
-        await asyncio.gather(stdout_task, stderr_task)
+        watched = {wait_task} | ({size_task} if size_task else set())
+        done, _ = await asyncio.wait(watched, timeout=timeout_seconds, return_when=asyncio.FIRST_COMPLETED)
+        if size_task is not None and size_task in done:
+            await size_task
+            raise FileTooLargeError("El archivo supera el límite de 500 MB.")
+        if wait_task not in done:
+            logger.warning("Tiempo agotado durante %s", stage)
+            raise DownloaderError("La operación tardó demasiado y fue cancelada.")
+        await asyncio.wait_for(asyncio.gather(stdout_task, stderr_task), timeout=max(0.001, deadline - time.monotonic()))
+        if output_directory and await asyncio.to_thread(_output_exceeds_limit, output_directory):
+            raise FileTooLargeError("El archivo supera el límite de 500 MB.")
+    except asyncio.CancelledError:
+        await _terminate_process(process)
+        raise
     except TimeoutError as exc:
         await _terminate_process(process)
-        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
         logger.warning("Tiempo agotado durante %s", stage)
         raise DownloaderError("La operación tardó demasiado y fue cancelada.") from exc
+    except Exception:
+        await _terminate_process(process)
+        raise
+    finally:
+        if size_task is not None:
+            size_task.cancel()
+        tasks = [task for task in (wait_task, size_task, stdout_task, stderr_task) if task is not None]
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
+        except TimeoutError:
+            # A detached descendant can keep the pipes open after its parent exits.
+            process._transport.close()
 
     if process.returncode != 0:
         stderr_text = stderr_buffer.decode("utf-8", errors="replace").strip()
@@ -238,6 +309,7 @@ async def _run_yt_dlp(
     stage: str,
     progress_callback: ProgressCallback | None = None,
     progress_range: tuple[float, float] = (10.0, 85.0),
+    output_directory: Path | None = None,
 ) -> bytes:
     return await _run_process(
         arguments,
@@ -253,6 +325,7 @@ async def _run_yt_dlp(
             end=progress_range[1],
             stage=stage,
         ),
+        output_directory=output_directory,
     )
 
 
@@ -485,7 +558,7 @@ def safe_download_name(title: str, extension: str = "mp4") -> str:
 
 def _ensure_size_limit(path: Path) -> None:
     if path.stat().st_size > MAX_FILE_SIZE_BYTES:
-        raise DownloaderError("El archivo supera el límite de 500 MB.")
+        raise FileTooLargeError("El archivo supera el límite de 500 MB.")
 
 
 def _single_file_with_extension(job_directory: Path, extension: str) -> Path:
@@ -574,18 +647,18 @@ async def _download_audio(
     job_directory: Path,
     timeout_seconds: int,
     progress_callback: ProgressCallback | None,
+    clip_arguments: list[str],
 ) -> Path:
-    arguments = _base_arguments() + _progress_arguments() + [
+    arguments = _base_arguments() + _progress_arguments() + clip_arguments + [
         "--no-playlist",
         "--max-filesize",
         "500M",
         "--format",
         "ba/b",
     ]
-    if output_format != "audio_original":
-        arguments += ["--extract-audio", "--audio-format", output_format]
-        if output_format == "mp3":
-            arguments += ["--audio-quality", f"{audio_quality}K"]
+    arguments += ["--extract-audio", "--audio-format", "best" if output_format == "audio_original" else output_format]
+    if output_format == "mp3":
+        arguments += ["--audio-quality", f"{audio_quality}K"]
     arguments += ["--output", output_template, url]
     label = "audio original" if output_format == "audio_original" else output_format.upper()
     await _run_yt_dlp(
@@ -594,6 +667,7 @@ async def _download_audio(
         stage=f"Descargando {label}",
         progress_callback=progress_callback,
         progress_range=(10.0, 88.0),
+        output_directory=job_directory,
     )
     _emit_progress(progress_callback, 96.0, "Finalizando audio")
     if output_format == "audio_original":
@@ -629,6 +703,7 @@ async def _download_srt(
         stage="Descargando subtítulos",
         progress_callback=progress_callback,
         progress_range=(20.0, 90.0),
+        output_directory=job_directory,
     )
     result = _subtitle_file(job_directory)
     _ensure_size_limit(result)
@@ -645,8 +720,9 @@ async def _download_original_video(
     job_directory: Path,
     timeout_seconds: int,
     progress_callback: ProgressCallback | None,
+    clip_arguments: list[str],
 ) -> Path:
-    arguments = _base_arguments() + _progress_arguments() + [
+    arguments = _base_arguments() + _progress_arguments() + clip_arguments + [
         "--no-playlist",
         "--max-filesize",
         "500M",
@@ -667,6 +743,7 @@ async def _download_original_video(
         stage="Descargando vídeo",
         progress_callback=progress_callback,
         progress_range=(10.0, 90.0),
+        output_directory=job_directory,
     )
     _emit_progress(progress_callback, 97.0, "Finalizando MP4")
     result = _single_file_with_extension(job_directory, "mp4")
@@ -713,8 +790,10 @@ async def _download_and_transcode_video(
     job_id: str,
     timeout_seconds: int,
     progress_callback: ProgressCallback | None,
+    clip_arguments: list[str],
+    clip_duration: int | None,
 ) -> Path:
-    arguments = _base_arguments() + _progress_arguments() + [
+    arguments = _base_arguments() + _progress_arguments() + clip_arguments + [
         "--no-playlist",
         "--max-filesize",
         "500M",
@@ -733,6 +812,7 @@ async def _download_and_transcode_video(
         stage="Descargando vídeo",
         progress_callback=progress_callback,
         progress_range=(10.0, 80.0),
+        output_directory=job_directory,
     )
     source = _largest_media_file(job_directory)
     _ensure_size_limit(source)
@@ -758,9 +838,12 @@ async def _download_and_transcode_video(
                     f"FFmpeg no pudo convertir el vídeo a {codec.upper()} "
                     f"mediante {backend.upper()}."
                 ),
-                line_callback=_ffmpeg_progress_parser(progress_callback, media_info.duration),
+                line_callback=_ffmpeg_progress_parser(progress_callback, clip_duration or media_info.duration),
+                output_directory=job_directory,
             )
             break
+        except FileTooLargeError:
+            raise
         except DownloaderError:
             result.unlink(missing_ok=True)
             if attempt + 1 >= len(backends):
@@ -802,14 +885,26 @@ async def download_url(
     subtitle_mode: SubtitleMode,
     download_root: Path,
     *,
+    job_id: str | None = None,
+    start_seconds: int | None = None,
+    end_seconds: int | None = None,
     extract_timeout_seconds: int = 60,
     download_timeout_seconds: int = 1800,
     progress_callback: ProgressCallback | None = None,
 ) -> DownloadedFile:
     _emit_progress(progress_callback, 2.0, "Analizando")
     media_info = await analyze_url(url, timeout_seconds=extract_timeout_seconds)
+    clip_arguments: list[str] = []
+    clip_duration = None
+    if start_seconds is not None and end_seconds is not None:
+        if media_info.duration is not None and end_seconds > media_info.duration:
+            raise DownloaderError("El final del recorte supera la duración del contenido.")
+        clip_arguments = ["--download-sections", f"*{start_seconds}-{end_seconds}"]
+        if output_format == "mp4":
+            clip_arguments.append("--force-keyframes-at-cuts")
+        clip_duration = end_seconds - start_seconds
     _emit_progress(progress_callback, 7.0, "Preparando")
-    job_id = uuid.uuid4().hex
+    job_id = job_id or uuid.uuid4().hex
     job_directory = download_root / job_id
     job_directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     output_template = str(job_directory / f"{job_id}.%(ext)s")
@@ -824,6 +919,7 @@ async def download_url(
                 job_directory,
                 download_timeout_seconds,
                 progress_callback,
+                clip_arguments,
             )
         elif output_format == "srt":
             result = await _download_srt(
@@ -845,6 +941,7 @@ async def download_url(
                 job_directory,
                 download_timeout_seconds,
                 progress_callback,
+                clip_arguments,
             )
         else:
             result = await _download_and_transcode_video(
@@ -858,6 +955,8 @@ async def download_url(
                 job_id,
                 download_timeout_seconds,
                 progress_callback,
+                clip_arguments,
+                clip_duration,
             )
 
         extension = result.suffix.lower().lstrip(".")

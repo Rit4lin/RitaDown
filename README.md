@@ -46,6 +46,10 @@ El soporte real depende de los cambios de cada plataforma y de `yt-dlp`. Solo se
 - Los subtítulos pueden incrustarse en el MP4.
 - También pueden descargarse como archivo SRT independiente.
 
+### Recorte
+
+Para vídeo o audio puedes indicar un inicio y un final en segundos, `mm:ss` o `hh:mm:ss`. Si los dejas vacíos se descarga el contenido completo. El recorte de vídeo vuelve a codificar el tramo para mejorar la precisión; puede tardar más. El recorte no admite subtítulos incrustados ni SRT. La precisión y la disponibilidad dependen de la plataforma y del formato de origen.
+
 ## Cola y progreso
 
 Las descargas se procesan mediante una cola interna para que varios usuarios puedan enviar trabajos sin recibir el antiguo error de «ya hay una descarga en curso».
@@ -62,7 +66,7 @@ La cola admite 8 trabajos pendientes de forma predeterminada y puede ajustarse c
 
 ## Monitor automático de plataformas
 
-El workflow `Platform health` se ejecuta diariamente y comprueba las plataformas admitidas contra enlaces públicos de referencia usando `yt-dlp --skip-download`.
+El workflow `Platform health` se ejecuta diariamente y comprueba los metadatos de enlaces públicos de referencia usando `yt-dlp --skip-download`. No comprueba la descarga de los archivos. Los errores se clasifican de forma orientativa para distinguir restricciones, posibles bloqueos y enlaces no disponibles.
 
 Si alguna plataforma deja de responder:
 
@@ -145,7 +149,7 @@ NVENC solo afecta a las conversiones de vídeo H.264/H.265.
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v
 ```
 
@@ -173,4 +177,4 @@ RitaDown usa versionado semántico. Al cambiar `VERSION` en `main`, GitHub Actio
 
 También crea la Release `vX.Y.Z`.
 
-La versión de `yt-dlp` está fijada en `requirements.txt` para que las imágenes sean reproducibles. Dependabot comprueba actualizaciones periódicamente.
+La versión directa de `yt-dlp` está fijada en `requirements.txt`. Dependabot comprueba actualizaciones periódicamente. Cuando cambien dependencias de producción, incrementa `VERSION` en la PR: la CI exige una versión superior para que, al integrarla, se publique una imagen nueva. Las dependencias transitivas y la imagen base no están fijadas por hash.

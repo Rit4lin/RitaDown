@@ -8,7 +8,7 @@ from pathlib import Path
 PLATFORMS = {
     "Instagram": "https://www.instagram.com/p/aye83DjauH/",
     "TikTok": "https://www.tiktok.com/@leenabhushan/video/6748451240264420610",
-    "YouTube": "https://www.youtube.com/watch?v=BaW_jenozKc",
+    "YouTube": "https://www.youtube.com/watch?v=YE7VzlLtp-4",
     "Facebook": "https://www.facebook.com/video.php?v=274175099429670",
     "X/Twitter": "https://twitter.com/MunTheShinobi/status/1600009574919962625",
     "Reddit": "https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
@@ -21,7 +21,7 @@ PLATFORMS = {
 REPORT_PATH = Path("platform-health-report.md")
 
 
-def check_platform(name: str, url: str) -> tuple[bool, str]:
+def check_platform(name: str, url: str) -> tuple[bool, str, str]:
     command = [
         sys.executable,
         "-m",
@@ -49,23 +49,32 @@ def check_platform(name: str, url: str) -> tuple[bool, str]:
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return False, "Tiempo de espera agotado"
+        return False, "timeout", "Tiempo de espera agotado"
 
     if result.returncode == 0 and result.stdout.strip():
-        return True, "OK"
+        return True, "ok", "Metadatos obtenidos"
 
     lines = [line.strip() for line in result.stderr.splitlines() if line.strip()]
     detail = lines[-1] if lines else f"yt-dlp terminó con código {result.returncode}"
     if len(detail) > 400:
         detail = f"{detail[:400]}…"
-    return False, detail
+    lower = detail.lower()
+    if any(term in lower for term in ("ip address is blocked", "your ip may be blocked", "http error 403")):
+        category = "blocked"
+    elif any(term in lower for term in ("authentication is required", "only available for registered users", "only works when logged-in", "sign in to confirm")):
+        category = "restricted"
+    elif any(term in lower for term in ("video is unavailable", "video unavailable", "video has been removed")):
+        category = "unavailable"
+    else:
+        category = "error"
+    return False, category, detail
 
 
 def main() -> int:
-    results: list[tuple[str, bool, str]] = []
+    results: list[tuple[str, bool, str, str]] = []
     for name, url in PLATFORMS.items():
-        ok, detail = check_platform(name, url)
-        results.append((name, ok, detail))
+        ok, category, detail = check_platform(name, url)
+        results.append((name, ok, category, detail))
         print(f"{'OK' if ok else 'FAIL'} {name}: {detail}")
 
     failed = [item for item in results if not item[1]]
@@ -77,14 +86,15 @@ def main() -> int:
         "| Plataforma | Estado | Detalle |",
         "| --- | --- | --- |",
     ]
-    for name, ok, detail in results:
+    labels = {"ok": "✅ Metadatos", "blocked": "⚠️ Posible bloqueo de IP", "restricted": "⚠️ Acceso restringido", "unavailable": "⚠️ Enlace no disponible", "timeout": "⚠️ Tiempo agotado", "error": "❌ Error de extracción"}
+    for name, ok, category, detail in results:
         safe_detail = detail.replace("|", "\\|").replace("\n", " ")
-        report.append(f"| {name} | {'✅ OK' if ok else '❌ Error'} | {safe_detail} |")
+        report.append(f"| {name} | {labels[category]} | {safe_detail} |")
     report += [
         "",
-        f"Resultado: **{len(results) - len(failed)}/{len(results)} plataformas operativas**.",
+        f"Resultado: **{len(results) - len(failed)}/{len(results)} enlaces con metadatos accesibles**.",
         "",
-        "Un fallo puede deberse a cambios de la plataforma, bloqueo temporal del runner o una regresión de `yt-dlp`.",
+        "La prueba no descarga el contenido. Las categorías son orientativas: un fallo puede deberse al enlace, la red del runner, la plataforma o `yt-dlp`.",
     ]
     REPORT_PATH.write_text("\n".join(report) + "\n", encoding="utf-8")
     return 1 if failed else 0

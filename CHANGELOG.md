@@ -4,6 +4,23 @@ Todos los cambios relevantes de RitaDown se documentan en este archivo.
 
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [1.4.0] - 2026-11-29
+
+### Añadido
+
+- Recorte opcional por tiempo de inicio y final para vídeo y audio.
+
+### Corregido
+
+- La caducidad de un trabajo comienza al terminar, y la limpieza no elimina archivos de trabajos activos o disponibles.
+- La salida de audio original extrae solo el audio también cuando la plataforma entrega una pista combinada de vídeo y audio.
+- El monitor distingue posibles bloqueos, restricciones y enlaces inaccesibles; utiliza una nueva referencia para YouTube.
+
+### Cambiado
+
+- Actualizado `yt-dlp` a 2026.11.23. La CI exige incrementar `VERSION` cuando cambian dependencias de producción para que se publique una imagen nueva.
+- Añadidas pruebas del ciclo de vida de trabajos, la API, el monitor y la versión de publicación.
+
 ## [1.2.1] - 2026-09-09
 
 ### Corregido
