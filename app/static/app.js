@@ -19,6 +19,9 @@ const elements = {
   audioQualityOption: document.querySelector("#audio-quality-option"),
   subtitleMode: document.querySelector("#subtitle-mode"),
   subtitleOption: document.querySelector("#subtitle-option"),
+  clipOptions: document.querySelector("#clip-options"),
+  clipStart: document.querySelector("#clip-start"),
+  clipEnd: document.querySelector("#clip-end"),
   download: document.querySelector("#download"),
   reset: document.querySelector("#reset"),
   progressPanel: document.querySelector("#progress-panel"),
@@ -113,6 +116,7 @@ function updateFormatOptions() {
   elements.codecOption.hidden = !isVideo;
   elements.audioQualityOption.hidden = !isMp3;
   elements.subtitleOption.hidden = !(isVideo || isSubtitle);
+  elements.clipOptions.hidden = isSubtitle;
 
   if (isSubtitle && elements.subtitleMode.value === "none") {
     elements.subtitleMode.value = "original";
@@ -131,6 +135,12 @@ function updateFormatOptions() {
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function parseClipTime(value) {
+  if (!/^\d+(?::[0-5]\d){0,2}$/.test(value)) return null;
+  const seconds = value.split(":").reduce((total, part) => total * 60 + Number(part), 0);
+  return Number.isSafeInteger(seconds) ? seconds : null;
 }
 
 async function fetchJob(jobId) {
@@ -211,6 +221,10 @@ elements.analyze.addEventListener("click", async () => {
     if (!response.ok) throw new Error(await errorFromResponse(response));
 
     const { media } = await response.json();
+    if (analyzedUrl !== url) {
+      elements.clipStart.value = "";
+      elements.clipEnd.value = "";
+    }
     analyzedUrl = url;
     elements.title.textContent = media.title;
     elements.platform.textContent = media.platform;
@@ -243,6 +257,25 @@ elements.download.addEventListener("click", async () => {
     return;
   }
 
+  let startSeconds = null;
+  let endSeconds = null;
+  if (elements.outputFormat.value !== "srt") {
+    const start = elements.clipStart.value.trim();
+    const end = elements.clipEnd.value.trim();
+    if (start || end) {
+      startSeconds = parseClipTime(start);
+      endSeconds = parseClipTime(end);
+      if (startSeconds === null || endSeconds === null || endSeconds <= startSeconds) {
+        showStatus("Indica un inicio y un final válidos para el recorte.", "error");
+        return;
+      }
+      if (elements.outputFormat.value === "mp4" && elements.subtitleMode.value !== "none") {
+        showStatus("Para recortar un vídeo, selecciona Sin subtítulos.", "error");
+        return;
+      }
+    }
+  }
+
   setBusy(true);
   setProgress({
     status: "queued",
@@ -263,6 +296,8 @@ elements.download.addEventListener("click", async () => {
         video_codec: elements.videoCodec.value,
         audio_quality: elements.audioQuality.value,
         subtitle_mode: elements.subtitleMode.value,
+        start_seconds: startSeconds,
+        end_seconds: endSeconds,
       }),
     });
     if (!response.ok) throw new Error(await errorFromResponse(response));
@@ -283,6 +318,8 @@ elements.reset.addEventListener("click", () => {
   if (currentJobId) return;
   analyzedUrl = "";
   elements.url.value = "";
+  elements.clipStart.value = "";
+  elements.clipEnd.value = "";
   elements.result.hidden = true;
   elements.thumbnail.removeAttribute("src");
   setProgress(null);
