@@ -1,6 +1,12 @@
 name: Release
 
 on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
   push:
     branches:
       - main
@@ -13,11 +19,17 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-ritadown
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
 
       - name: Resolver versión
         id: version
@@ -91,7 +103,7 @@ jobs:
             echo "La release ${RELEASE_TAG} ya existe."
           else
             gh release create "${RELEASE_TAG}" \
-              --target "${GITHUB_SHA}" \
+              --target "$(git rev-parse HEAD)" \
               --generate-notes \
               --title "${RELEASE_TAG}"
           fi

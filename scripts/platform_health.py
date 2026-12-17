@@ -80,6 +80,7 @@ def main() -> int:
     failed = [item for item in results if not item[1]]
     report = [
         "# RitaDown · monitor de plataformas",
+        "<!-- platform-status: " + ",".join(f"{name}={category}" for name, _, category, _ in results) + " -->",
         "",
         "Comprobación automática con `yt-dlp --skip-download` sobre enlaces públicos de referencia.",
         "",

@@ -70,9 +70,9 @@ El workflow `Platform health` se ejecuta diariamente y comprueba los metadatos d
 
 Si alguna plataforma deja de responder:
 
-1. el workflow queda marcado como fallido;
-2. se abre o actualiza una única incidencia de GitHub con el estado de todas las plataformas;
-3. cuando todas vuelven a funcionar, la incidencia se cierra automáticamente.
+1. se abre una única incidencia de GitHub con el estado de todas las plataformas;
+2. solo se actualiza cuando cambian los estados clasificados, evitando avisos diarios repetidos;
+3. cuando todas vuelven a funcionar, la incidencia se cierra automáticamente. El workflow falla al detectar un cambio con plataformas afectadas, o si falla el propio monitor, para que GitHub pueda avisar sin repetir el mismo fallo diario.
 
 Esto ayuda a detectar cambios de TikTok, Instagram, X y otras plataformas antes de encontrarlos manualmente.
 
@@ -177,4 +177,4 @@ RitaDown usa versionado semántico. Al cambiar `VERSION` en `main`, GitHub Actio
 
 También crea la Release `vX.Y.Z`.
 
-La versión directa de `yt-dlp` está fijada en `requirements.txt`. Dependabot comprueba actualizaciones periódicamente. Cuando cambien dependencias de producción, incrementa `VERSION` en la PR: la CI exige una versión superior para que, al integrarla, se publique una imagen nueva. Las dependencias transitivas y la imagen base no están fijadas por hash.
+La versión directa de `yt-dlp` está fijada en `requirements.txt`. Una tarea diaria consulta la versión estable en PyPI; si hay una más reciente, actualiza la dependencia y la versión de parche, ejecuta las pruebas y verifica la construcción Docker antes de guardar el cambio. Después publica la nueva imagen y release. Si la publicación falla después del commit, la siguiente ejecución vuelve a intentarla. Unraid puede detectar la nueva imagen `latest` para actualizar el contenedor. Las dependencias transitivas y la imagen base no están fijadas por hash.
