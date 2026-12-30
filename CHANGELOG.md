@@ -4,6 +4,13 @@ Todos los cambios relevantes de RitaDown se documentan en este archivo.
 
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [1.4.2] - 2026-12-30
+
+### Corregido
+
+- El análisis acepta respuestas de metadatos de gran tamaño, como las que devuelve YouTube, sin bloquearse por el límite de longitud de línea.
+- Evitado un error interno si un proceso termina mientras se cancela tras agotar el tiempo de espera.
+
 ## [1.4.0] - 2026-11-29
 
 ### Añadido

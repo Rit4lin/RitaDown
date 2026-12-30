@@ -26,6 +26,18 @@ class ClipValidationTests(unittest.TestCase):
 
 
 class ClipDurationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_large_single_line_without_deadlocking(self):
+        script = "import sys; sys.stdout.write('x' * 700000); sys.stdout.flush()"
+        output = await _run_process([sys.executable, '-c', script], timeout_seconds=10, stage='test', failure_message='failed')
+        self.assertEqual(output, b'x' * 700000)
+
+    async def test_large_line_and_progress_callback(self):
+        lines = []
+        script = "import sys; sys.stdout.buffer.write(b'x' * 700000 + b'\\ncomplete\\n'); sys.stdout.flush()"
+        output = await _run_process([sys.executable, '-c', script], timeout_seconds=10, stage='test', failure_message='failed', line_callback=lines.append)
+        self.assertEqual(output, b'x' * 700000 + b'\ncomplete\n')
+        self.assertEqual(lines, ['x' * 700000, 'complete'])
+
     async def test_timeout_does_not_wait_for_an_orphaned_child(self):
         parent = "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(3)'])"
         started = time.monotonic()
