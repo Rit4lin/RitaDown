@@ -132,10 +132,13 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
     except TimeoutError:
-        if os.name == "posix":
-            os.killpg(process.pid, signal.SIGKILL)
-        else:
-            process.kill()
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
         await process.wait()
 
 
@@ -163,13 +166,20 @@ async def _read_stream(
 ) -> None:
     if stream is None:
         return
+    pending = bytearray()
     while True:
-        line = await stream.readline()
-        if not line:
+        chunk = await stream.read(65536)
+        if not chunk:
+            if pending and line_callback is not None:
+                line_callback(pending.decode("utf-8", errors="replace").rstrip())
             return
-        buffer.extend(line)
+        buffer.extend(chunk)
         if line_callback is not None:
-            line_callback(line.decode("utf-8", errors="replace").rstrip())
+            pending.extend(chunk)
+            while b"\n" in pending:
+                line, _, rest = pending.partition(b"\n")
+                pending = bytearray(rest)
+                line_callback(line.decode("utf-8", errors="replace").rstrip())
 
 
 async def _run_process(
